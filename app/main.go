@@ -10,7 +10,6 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"strconv"
-	"sync"
 	"time"
 
 	//"github.com/stepan031204/ToDo/base"
@@ -27,7 +26,6 @@ type Task struct {
 type Server struct {
 	db     *sql.DB
 	logger *log.Logger
-	mu     sync.Mutex
 }
 
 type Logger struct {
@@ -40,6 +38,17 @@ func NewServer(lg *Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	_, err = db.Exec(`
+    PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=NORMAL;
+ 	`)
+
+	if err != nil {
+		return nil, err
+	}
+
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 
 	if err := db.Ping(); err != nil {
 		return nil, err
@@ -83,25 +92,9 @@ func NewLogger(path string) (*Logger, error) {
 
 }
 
-// func (s *Server) LogPrintf(format string, v ...any) {
-// 	s.logger.Printf(format, v...)
-// }
-
-// func initLogger() {
-// 	f, err := os.OpenFile("todo.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-// 	if err != nil {
-// 		log.Fatalf("Не удалось открыть лог-файл: %v", err)
-// 	}
-// 	log.SetOutput(f)
-// 	log.SetPrefix("[ToDo]")
-// 	log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
-// }
-
 func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	rows, err := s.db.QueryContext(ctx, "SELECT id, name, done FROM tasks")
 	if err != nil {
@@ -109,9 +102,7 @@ func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Ошибка запроса: %v", err)
 		return
 	}
-	if err == context.DeadlineExceeded {
-		s.logger.Printf("Запрос превысил таймаут")
-	}
+
 	defer rows.Close()
 
 	var tasks []Task
@@ -123,11 +114,13 @@ func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 			s.logger.Printf("Ошибка чтения данных: %v", err)
 			return
 		}
-		if err == context.DeadlineExceeded {
-			s.logger.Printf("Запрос превысил таймаут")
-		}
+
 		t.Done = done != 0
 		tasks = append(tasks, t)
+	}
+
+	if ctx.Err() == context.DeadlineExceeded {
+		s.logger.Printf("Запрос превысил таймаут")
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -136,14 +129,14 @@ func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Ошибка отправки JSON: %v", err)
 		return
 	}
+	s.logger.Printf("get tasks")
 
 }
 
 func (s *Server) addTask(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer r.Body.Close()
 
 	var req struct {
 		Name string `json:"name"`
@@ -169,8 +162,7 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer r.Body.Close()
 
 	var req struct {
 		ID int `json:"id"`
@@ -182,7 +174,7 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		http.Error(w, "Ошибка транзакции", http.StatusInternalServerError)
 		s.logger.Printf("Ошибка транзакции: %v", err)
@@ -198,9 +190,6 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Задача не найдена: %v", err)
 		return
 	}
-	if err == context.DeadlineExceeded {
-		s.logger.Printf("Запрос превысил таймаут")
-	}
 
 	_, err = tx.ExecContext(ctx, "UPDATE tasks SET done = ? WHERE id = ?", 1-done, req.ID)
 	if err != nil {
@@ -209,14 +198,14 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Ошибка обновления базы данных: %v", err)
 		return
 	}
-	if err == context.DeadlineExceeded {
-		s.logger.Printf("Запрос превысил таймаут")
-	}
 
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "Ошибка транзации", http.StatusInternalServerError)
 		s.logger.Printf("Ошибка транзации: %v", err)
 		return
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		s.logger.Printf("Запрос превысил таймаут")
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -225,8 +214,6 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	idStr := r.URL.Query().Get("id")
 	id, err := strconv.Atoi(idStr)
@@ -242,7 +229,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Задача не удалена: %v", err)
 		return
 	}
-	if err == context.DeadlineExceeded {
+	if ctx.Err() == context.DeadlineExceeded {
 		s.logger.Printf("Запрос превысил таймаут")
 	}
 	w.WriteHeader(http.StatusOK)
