@@ -1,4 +1,4 @@
-module todo
+module github.com/stepan031204/ToDo
 
 go 1.24.6
 
