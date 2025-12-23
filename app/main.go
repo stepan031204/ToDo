@@ -54,10 +54,7 @@ func NewServer(lg *Logger) (*Server, error) {
 		return nil, err
 	}
 
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS tasks (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			name TEXT NOT NULL,
+	_, err = db.Exec(`		mu: muNOT NULL,
 			done INTEGER NOT NULL
 		);`)
 	if err != nil {
@@ -118,11 +115,6 @@ func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 		t.Done = done != 0
 		tasks = append(tasks, t)
 	}
-
-	if ctx.Err() == context.DeadlineExceeded {
-		s.logger.Printf("Запрос превысил таймаут")
-	}
-
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(tasks); err != nil {
 		http.Error(w, "Ошибка отправки JSON", http.StatusInternalServerError)
@@ -152,9 +144,7 @@ func (s *Server) addTask(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Ошибка вставки в базу данных: %v", err)
 		return
 	}
-	if err == context.DeadlineExceeded {
-		s.logger.Printf("Запрос превысил таймаут")
-	}
+
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -204,16 +194,15 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Ошибка транзации: %v", err)
 		return
 	}
-	if ctx.Err() == context.DeadlineExceeded {
-		s.logger.Printf("Запрос превысил таймаут")
-	}
 	w.WriteHeader(http.StatusOK)
+
 }
 
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
+	defer r.Body.Close()
 
 	idStr := r.URL.Query().Get("id")
 	id, err := strconv.Atoi(idStr)
@@ -229,9 +218,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("Задача не удалена: %v", err)
 		return
 	}
-	if ctx.Err() == context.DeadlineExceeded {
-		s.logger.Printf("Запрос превысил таймаут")
-	}
+
 	w.WriteHeader(http.StatusOK)
 }
 
