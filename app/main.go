@@ -25,7 +25,7 @@ type Task struct {
 
 type Server struct {
 	db     *sql.DB
-	logger *log.Logger
+	logger *Logger
 }
 
 type Logger struct {
@@ -54,16 +54,20 @@ func NewServer(lg *Logger) (*Server, error) {
 		return nil, err
 	}
 
-	_, err = db.Exec(`		mu: muNOT NULL,
-			done INTEGER NOT NULL
-		);`)
+	_, err = db.Exec(`
+	CREATE TABLE IF NOT EXISTS tasks (
+		id   INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		done INTEGER NOT NULL
+	);
+	`)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Server{
 		db:     db,
-		logger: lg.l,
+		logger: lg,
 	}, nil
 }
 
@@ -96,7 +100,7 @@ func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(ctx, "SELECT id, name, done FROM tasks")
 	if err != nil {
 		http.Error(w, "Ошибка запроса", http.StatusInternalServerError)
-		s.logger.Printf("Ошибка запроса: %v", err)
+		s.logger.l.Printf("Ошибка запроса: %v", err)
 		return
 	}
 
@@ -108,7 +112,7 @@ func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 		var done int
 		if err := rows.Scan(&t.ID, &t.Name, &done); err != nil {
 			http.Error(w, "Ошибка чтения данных", http.StatusInternalServerError)
-			s.logger.Printf("Ошибка чтения данных: %v", err)
+			s.logger.l.Printf("Ошибка чтения данных: %v", err)
 			return
 		}
 
@@ -118,10 +122,10 @@ func (s *Server) getTasks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(tasks); err != nil {
 		http.Error(w, "Ошибка отправки JSON", http.StatusInternalServerError)
-		s.logger.Printf("Ошибка отправки JSON: %v", err)
+		s.logger.l.Printf("Ошибка отправки JSON: %v", err)
 		return
 	}
-	s.logger.Printf("get tasks")
+	s.logger.l.Printf("get tasks")
 
 }
 
@@ -135,13 +139,13 @@ func (s *Server) addTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		http.Error(w, "Неверный ввод", http.StatusBadRequest)
-		s.logger.Printf("Невернный ввод пользователя: %v", err)
+		s.logger.l.Printf("Невернный ввод пользователя: %v", err)
 		return
 	}
 	_, err := s.db.ExecContext(ctx, "INSERT INTO tasks(name, done) VALUES(?, ?)", req.Name, 0)
 	if err != nil {
 		http.Error(w, "Ошибка вставки", http.StatusInternalServerError)
-		s.logger.Printf("Ошибка вставки в базу данных: %v", err)
+		s.logger.l.Printf("Ошибка вставки в базу данных: %v", err)
 		return
 	}
 
@@ -160,14 +164,14 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Неверный ввод", http.StatusBadRequest)
-		s.logger.Printf("Невернный ввод пользователя: %v", err)
+		s.logger.l.Printf("Невернный ввод пользователя: %v", err)
 		return
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		http.Error(w, "Ошибка транзакции", http.StatusInternalServerError)
-		s.logger.Printf("Ошибка транзакции: %v", err)
+		s.logger.l.Printf("Ошибка транзакции: %v", err)
 		return
 	}
 	defer tx.Rollback()
@@ -177,7 +181,7 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		tx.Rollback()
 		http.Error(w, "Задача не найдена", http.StatusNotFound)
-		s.logger.Printf("Задача не найдена: %v", err)
+		s.logger.l.Printf("Задача не найдена: %v", err)
 		return
 	}
 
@@ -185,13 +189,13 @@ func (s *Server) toggleTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		tx.Rollback()
 		http.Error(w, "Ошибка обновления", http.StatusInternalServerError)
-		s.logger.Printf("Ошибка обновления базы данных: %v", err)
+		s.logger.l.Printf("Ошибка обновления базы данных: %v", err)
 		return
 	}
 
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "Ошибка транзации", http.StatusInternalServerError)
-		s.logger.Printf("Ошибка транзации: %v", err)
+		s.logger.l.Printf("Ошибка транзации: %v", err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -208,14 +212,14 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.Atoi(idStr)
 	if err != nil {
 		http.Error(w, "Неверный ID", http.StatusBadRequest)
-		s.logger.Printf("Неверый ID: %v", err)
+		s.logger.l.Printf("Неверый ID: %v", err)
 		return
 	}
 
 	_, err = s.db.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", id)
 	if err != nil {
 		http.Error(w, "Ошибка удаления", http.StatusInternalServerError)
-		s.logger.Printf("Задача не удалена: %v", err)
+		s.logger.l.Printf("Задача не удалена: %v", err)
 		return
 	}
 
@@ -244,7 +248,7 @@ func main() {
 
 	fmt.Println("🚀 Сервер запущен на http://localhost:8081")
 	if err := http.ListenAndServe(":8081", nil); err != nil {
-		srv.logger.Fatalf("Http server error: %v", err)
+		srv.logger.l.Fatalf("Http server error: %v", err)
 	}
 
 }
